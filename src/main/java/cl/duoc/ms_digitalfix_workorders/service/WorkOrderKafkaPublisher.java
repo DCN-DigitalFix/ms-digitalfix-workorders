@@ -1,8 +1,10 @@
 package cl.duoc.ms_digitalfix_workorders.service;
 
+import java.nio.charset.StandardCharsets;
 import java.time.Instant;
 import java.util.UUID;
 
+import org.apache.kafka.clients.producer.ProducerRecord;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -26,6 +28,10 @@ import cl.duoc.ms_digitalfix_workorders.messaging.kafka.WorkOrderEvent;
  * este publisher, asi que un Kafka caido no le quita al usuario su 201; el
  * fallo solo se registra en el log, nunca se relanza: los asincronos via
  * whenComplete y los sincronos de send() via try/catch.
+ *
+ * Los headers llevan la metadata (tipo, id, traza, origen) y el value los datos
+ * de negocio; no contradice el noTypeInfo(): ese header llevaba el nombre de una
+ * clase Java y acoplaba a los consumidores, estos son texto neutro.
  */
 @Service
 public class WorkOrderKafkaPublisher {
@@ -71,7 +77,15 @@ public class WorkOrderKafkaPublisher {
         // productor idempotente) antes de devolver el futuro; whenComplete no
         // lo ve. Se captura aqui para que un Kafka caido nunca rompa el HTTP.
         try {
-            kafkaTemplate.send(props.topics().workordersEvents(), orden.getId(), evento)
+            ProducerRecord<String, WorkOrderEvent> record =
+                    new ProducerRecord<>(props.topics().workordersEvents(), orden.getId(), evento);
+            agregarHeader(record, "eventType", eventType);
+            agregarHeader(record, "eventId", evento.eventId());
+            agregarHeader(record, "traceId", evento.traceId());
+            agregarHeader(record, "source", "ms-digitalfix-workorders");
+            agregarHeader(record, "contentType", "application/json");
+
+            kafkaTemplate.send(record)
                     .whenComplete((resultado, error) -> {
                         if (error != null) {
                             log.error("No se pudo publicar {} para la orden {}: {}",
@@ -85,6 +99,10 @@ public class WorkOrderKafkaPublisher {
             log.error("No se pudo publicar {} para la orden {}: {}",
                     eventType, orden.getId(), e.getMessage());
         }
+    }
+
+    private void agregarHeader(ProducerRecord<String, WorkOrderEvent> record, String nombre, String valor) {
+        record.headers().add(nombre, valor.getBytes(StandardCharsets.UTF_8));
     }
 
     /** El actor viaja en el evento para que audit lo conserve; "sistema" cubre llamadas sin JWT (seed, tests). */

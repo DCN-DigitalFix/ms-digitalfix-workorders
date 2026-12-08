@@ -2,20 +2,23 @@ package cl.duoc.ms_digitalfix_workorders.service;
 
 import static org.assertj.core.api.Assertions.assertThatCode;
 import static org.mockito.ArgumentMatchers.any;
-import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
+import java.nio.charset.StandardCharsets;
 import java.time.LocalDateTime;
 import java.util.concurrent.CompletableFuture;
 
+import org.apache.kafka.clients.producer.ProducerRecord;
 import org.apache.kafka.clients.producer.RecordMetadata;
 import org.apache.kafka.common.TopicPartition;
+import org.apache.kafka.common.header.Header;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.ArgumentCaptor;
+import org.mockito.Captor;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.kafka.core.KafkaTemplate;
@@ -33,6 +36,9 @@ class WorkOrderKafkaPublisherTest {
     @Mock
     private KafkaTemplate<String, WorkOrderEvent> kafkaTemplate;
 
+    @Captor
+    private ArgumentCaptor<ProducerRecord<String, WorkOrderEvent>> captor;
+
     private final KafkaEventosProperties props =
             new KafkaEventosProperties(true, new KafkaEventosProperties.Topics("digitalfix.workorders.events"));
 
@@ -48,36 +54,47 @@ class WorkOrderKafkaPublisherTest {
         // when(...) de otro mock se ejecutan mientras la primera stubbing
         // todavia esta en curso.
         CompletableFuture<SendResult<String, WorkOrderEvent>> futuro = futuroExitoso();
-        when(kafkaTemplate.send(eq("digitalfix.workorders.events"), eq("OT-0001"), any()))
-                .thenReturn(futuro);
+        when(kafkaTemplate.send(any(ProducerRecord.class))).thenReturn(futuro);
 
         WorkOrderKafkaPublisher publisher = crearPublisher(props);
         publisher.publicarCreada(orden);
 
-        ArgumentCaptor<WorkOrderEvent> captor = ArgumentCaptor.forClass(WorkOrderEvent.class);
-        verify(kafkaTemplate).send(eq("digitalfix.workorders.events"), eq("OT-0001"), captor.capture());
+        verify(kafkaTemplate).send(captor.capture());
+        ProducerRecord<String, WorkOrderEvent> record = captor.getValue();
+        org.assertj.core.api.Assertions.assertThat(record.topic()).isEqualTo("digitalfix.workorders.events");
+        org.assertj.core.api.Assertions.assertThat(record.key()).isEqualTo("OT-0001");
 
-        WorkOrderEvent evento = captor.getValue();
+        WorkOrderEvent evento = record.value();
         org.assertj.core.api.Assertions.assertThat(evento.eventType()).isEqualTo(WorkOrderEvent.ORDEN_CREADA);
         org.assertj.core.api.Assertions.assertThat(evento.ordenId()).isEqualTo("OT-0001");
         org.assertj.core.api.Assertions.assertThat(evento.estadoAnterior()).isNull();
         org.assertj.core.api.Assertions.assertThat(evento.estadoNuevo()).isEqualTo("INGRESADA");
+
+        org.assertj.core.api.Assertions.assertThat(record.headers()).extracting(Header::key)
+                .containsExactlyInAnyOrder("eventType", "eventId", "traceId", "source", "contentType");
+        org.assertj.core.api.Assertions.assertThat(header(record, "eventType")).isEqualTo(WorkOrderEvent.ORDEN_CREADA);
+        org.assertj.core.api.Assertions.assertThat(header(record, "eventId")).isEqualTo(evento.eventId());
+        org.assertj.core.api.Assertions.assertThat(header(record, "traceId")).isEqualTo(evento.traceId());
+        org.assertj.core.api.Assertions.assertThat(header(record, "source")).isEqualTo("ms-digitalfix-workorders");
+        org.assertj.core.api.Assertions.assertThat(header(record, "contentType")).isEqualTo("application/json");
     }
 
     @Test
     void unCambioDeEstadoIncluyeElEstadoAnterior() {
         CompletableFuture<SendResult<String, WorkOrderEvent>> futuro = futuroExitoso();
-        when(kafkaTemplate.send(eq("digitalfix.workorders.events"), eq("OT-0001"), any()))
-                .thenReturn(futuro);
+        when(kafkaTemplate.send(any(ProducerRecord.class))).thenReturn(futuro);
 
         orden.setEstado(EstadoOT.ASIGNADA);
         WorkOrderKafkaPublisher publisher = crearPublisher(props);
         publisher.publicarCambioEstado(orden, "INGRESADA");
 
-        ArgumentCaptor<WorkOrderEvent> captor = ArgumentCaptor.forClass(WorkOrderEvent.class);
-        verify(kafkaTemplate).send(eq("digitalfix.workorders.events"), eq("OT-0001"), captor.capture());
+        verify(kafkaTemplate).send(captor.capture());
+        ProducerRecord<String, WorkOrderEvent> record = captor.getValue();
+        org.assertj.core.api.Assertions.assertThat(record.topic()).isEqualTo("digitalfix.workorders.events");
+        org.assertj.core.api.Assertions.assertThat(record.key()).isEqualTo("OT-0001");
+        org.assertj.core.api.Assertions.assertThat(header(record, "eventType")).isEqualTo(WorkOrderEvent.ESTADO_CAMBIADO);
 
-        WorkOrderEvent evento = captor.getValue();
+        WorkOrderEvent evento = record.value();
         org.assertj.core.api.Assertions.assertThat(evento.eventType()).isEqualTo(WorkOrderEvent.ESTADO_CAMBIADO);
         org.assertj.core.api.Assertions.assertThat(evento.estadoAnterior()).isEqualTo("INGRESADA");
         org.assertj.core.api.Assertions.assertThat(evento.estadoNuevo()).isEqualTo("ASIGNADA");
@@ -88,8 +105,7 @@ class WorkOrderKafkaPublisherTest {
         CompletableFuture<SendResult<String, WorkOrderEvent>> futuroFallido = new CompletableFuture<>();
         futuroFallido.completeExceptionally(new RuntimeException("el cluster no respondio"));
 
-        when(kafkaTemplate.send(eq("digitalfix.workorders.events"), eq("OT-0001"), any()))
-                .thenReturn(futuroFallido);
+        when(kafkaTemplate.send(any(ProducerRecord.class))).thenReturn(futuroFallido);
 
         WorkOrderKafkaPublisher publisher = crearPublisher(props);
 
@@ -105,6 +121,10 @@ class WorkOrderKafkaPublisherTest {
         publisher.publicarCreada(orden);
 
         verifyNoInteractions(kafkaTemplate);
+    }
+
+    private String header(ProducerRecord<String, WorkOrderEvent> record, String nombre) {
+        return new String(record.headers().lastHeader(nombre).value(), StandardCharsets.UTF_8);
     }
 
     /** WorkOrderKafkaPublisher se inyecta por campo: no tiene constructor que invocar. */
