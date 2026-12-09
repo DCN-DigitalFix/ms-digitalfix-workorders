@@ -16,6 +16,7 @@ import cl.duoc.ms_digitalfix_workorders.dto.EstadoOT;
 import cl.duoc.ms_digitalfix_workorders.dto.WorkOrder;
 import cl.duoc.ms_digitalfix_workorders.entity.WorkOrderEntity;
 import cl.duoc.ms_digitalfix_workorders.exception.EstadoInvalidoException;
+import cl.duoc.ms_digitalfix_workorders.exception.IdDuplicadoException;
 import cl.duoc.ms_digitalfix_workorders.exception.NotFoundException;
 import cl.duoc.ms_digitalfix_workorders.repository.WorkOrderRepository;
 
@@ -80,6 +81,14 @@ public class WorkOrderService {
 
     public WorkOrder crear(CrearWorkOrderRequest request, String creador) {
         String id = siguienteId();
+
+        // Red de seguridad: save() con un ID en uso no falla, actualiza esa
+        // fila. Crear nunca debe pisar una orden existente.
+        if (repository.existsById(id)) {
+            throw new IdDuplicadoException(
+                    "Ya existe la orden de trabajo " + id + ": no se creo la nueva");
+        }
+
         LocalDateTime ahora = LocalDateTime.now();
 
         WorkOrderEntity entity = new WorkOrderEntity(
@@ -117,6 +126,22 @@ public class WorkOrderService {
                     "Transicion invalida de " + estadoAnterior + " a " + request.estado());
         }
 
+        // Un tecnico en blanco cuenta como no enviado: si pasara tal cual,
+        // sobrescribiria con nada el que la orden ya tenia.
+        String tecnicoRecibido = null;
+        if (request.tecnicoAsignado() != null && !request.tecnicoAsignado().isBlank()) {
+            tecnicoRecibido = request.tecnicoAsignado().trim();
+        }
+
+        // Se exige antes de descontar stock: si falta el tecnico, la peticion
+        // se rechaza sin haber llamado a catalog, porque despues no hay
+        // transaccion que devuelva lo descontado. Vale el recibido o el que la
+        // orden ya tenia.
+        if (request.estado() == EstadoOT.ASIGNADA && tecnicoRecibido == null
+                && (actual.getTecnicoAsignado() == null || actual.getTecnicoAsignado().isBlank())) {
+            throw new EstadoInvalidoException("Para asignar la orden se requiere tecnicoAsignado");
+        }
+
         // Descontar antes de guardar: entre las dos escrituras (catalog y
         // esta base) no hay transaccion que las abarque. Si el orden fuera
         // al reves y fallara catalog despues de guardar, la orden quedaria
@@ -141,8 +166,8 @@ public class WorkOrderService {
         }
 
         actual.setEstado(request.estado());
-        if (request.tecnicoAsignado() != null) {
-            actual.setTecnicoAsignado(request.tecnicoAsignado());
+        if (tecnicoRecibido != null) {
+            actual.setTecnicoAsignado(tecnicoRecibido);
         }
         actual.setActualizadaEn(LocalDateTime.now());
 
@@ -179,9 +204,18 @@ public class WorkOrderService {
         repository.deleteById(id);
     }
 
+    // No sirve count() + 1: al eliminar una orden el conteo baja, el ID
+    // calculado choca con uno que sigue existiendo y save() hace merge en vez
+    // de fallar, reemplazando esa orden. Se parte del ID mas alto.
+    //
+    // Limitacion conocida: si se elimina la orden mas alta, su numero se
+    // reutiliza. Ademas, como los ID se comparan como texto, esto vale hasta
+    // OT-9999. La solucion real es una secuencia en la base de datos.
     private String siguienteId() {
-        long count = repository.count();
-        return "OT-%04d".formatted(count + 1);
+        long ultimo = repository.findTopByOrderByIdDesc()
+                .map(e -> Long.parseLong(e.getId().substring("OT-".length())))
+                .orElse(0L);
+        return "OT-%04d".formatted(ultimo + 1);
     }
 
     private WorkOrder toDto(WorkOrderEntity e) {
