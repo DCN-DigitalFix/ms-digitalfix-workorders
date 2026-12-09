@@ -117,6 +117,22 @@ public class WorkOrderService {
                     "Transicion invalida de " + estadoAnterior + " a " + request.estado());
         }
 
+        // Un tecnico en blanco cuenta como no enviado: si pasara tal cual,
+        // sobrescribiria con nada el que la orden ya tenia.
+        String tecnicoRecibido = null;
+        if (request.tecnicoAsignado() != null && !request.tecnicoAsignado().isBlank()) {
+            tecnicoRecibido = request.tecnicoAsignado().trim();
+        }
+
+        // Se exige antes de descontar stock: si falta el tecnico, la peticion
+        // se rechaza sin haber llamado a catalog, porque despues no hay
+        // transaccion que devuelva lo descontado. Vale el recibido o el que la
+        // orden ya tenia.
+        if (request.estado() == EstadoOT.ASIGNADA && tecnicoRecibido == null
+                && (actual.getTecnicoAsignado() == null || actual.getTecnicoAsignado().isBlank())) {
+            throw new EstadoInvalidoException("Para asignar la orden se requiere tecnicoAsignado");
+        }
+
         // Descontar antes de guardar: entre las dos escrituras (catalog y
         // esta base) no hay transaccion que las abarque. Si el orden fuera
         // al reves y fallara catalog despues de guardar, la orden quedaria
@@ -141,8 +157,8 @@ public class WorkOrderService {
         }
 
         actual.setEstado(request.estado());
-        if (request.tecnicoAsignado() != null) {
-            actual.setTecnicoAsignado(request.tecnicoAsignado());
+        if (tecnicoRecibido != null) {
+            actual.setTecnicoAsignado(tecnicoRecibido);
         }
         actual.setActualizadaEn(LocalDateTime.now());
 
