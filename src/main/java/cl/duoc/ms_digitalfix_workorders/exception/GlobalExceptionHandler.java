@@ -41,6 +41,17 @@ public class GlobalExceptionHandler {
         return ResponseEntity.status(HttpStatus.CONFLICT).body(body);
     }
 
+    @ExceptionHandler(IdDuplicadoException.class)
+    public ResponseEntity<ApiError> handleIdDuplicado(
+            IdDuplicadoException ex, WebRequest request) {
+        ApiError body = ApiError.of(
+                HttpStatus.CONFLICT.value(),
+                "Conflict",
+                ex.getMessage(),
+                path(request));
+        return ResponseEntity.status(HttpStatus.CONFLICT).body(body);
+    }
+
     @ExceptionHandler(CatalogNoDisponibleException.class)
     public ResponseEntity<ApiError> handleCatalogNoDisponible(
             CatalogNoDisponibleException ex, WebRequest request) {

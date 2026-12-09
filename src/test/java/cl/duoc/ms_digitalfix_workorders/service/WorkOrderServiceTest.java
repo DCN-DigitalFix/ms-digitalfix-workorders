@@ -4,6 +4,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
@@ -20,17 +21,19 @@ import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.test.util.ReflectionTestUtils;
 
 import cl.duoc.ms_digitalfix_workorders.dto.CambiarEstadoRequest;
+import cl.duoc.ms_digitalfix_workorders.dto.CrearWorkOrderRequest;
 import cl.duoc.ms_digitalfix_workorders.dto.EstadoOT;
 import cl.duoc.ms_digitalfix_workorders.dto.WorkOrder;
 import cl.duoc.ms_digitalfix_workorders.entity.WorkOrderEntity;
 import cl.duoc.ms_digitalfix_workorders.exception.EstadoInvalidoException;
+import cl.duoc.ms_digitalfix_workorders.exception.IdDuplicadoException;
 import cl.duoc.ms_digitalfix_workorders.exception.StockInsuficienteException;
 import cl.duoc.ms_digitalfix_workorders.repository.WorkOrderRepository;
 
 /**
- * Cubre las reglas de negocio al asignar: el descuento de stock (ver
- * pendientes-y-versionado.md, Parte 2) y el tecnico obligatorio. El resto del
- * servicio (listar, crear, eliminar) no tiene reglas propias que probar aqui.
+ * Cubre las reglas de negocio al asignar (el descuento de stock, ver
+ * pendientes-y-versionado.md, Parte 2, y el tecnico obligatorio) y el calculo
+ * del ID al crear. Listar y eliminar no tienen reglas propias que probar aqui.
  */
 @ExtendWith(MockitoExtension.class)
 class WorkOrderServiceTest {
@@ -209,5 +212,49 @@ class WorkOrderServiceTest {
 
         assertThat(resultado.estado()).isEqualTo(EstadoOT.ASIGNADA);
         assertThat(resultado.tecnicoAsignado()).isEqualTo("Cuadrilla Sur");
+    }
+
+    private WorkOrderEntity ordenConId(String id) {
+        return new WorkOrderEntity(id, "Cliente Prueba", "Descripcion", "Direccion",
+                EstadoOT.INGRESADA, null, "sistema", LocalDateTime.now(), LocalDateTime.now());
+    }
+
+    private CrearWorkOrderRequest nuevaOrden() {
+        return new CrearWorkOrderRequest("Cliente Nuevo", "Descripcion", "Direccion");
+    }
+
+    @Test
+    void crearTrasEliminarUnaOrdenNoReutilizaUnIdVigente() {
+        // Habia OT-0001, OT-0002 y OT-0003 y se elimino la primera: quedan dos
+        // y count() + 1 daria OT-0003, que sigue existiendo. El conteo se deja
+        // simulado (lenient: ya no se usa) para que la prueba falle si vuelve.
+        lenient().when(repository.count()).thenReturn(2L);
+        when(repository.findTopByOrderByIdDesc()).thenReturn(Optional.of(ordenConId("OT-0003")));
+
+        WorkOrder creada = service.crear(nuevaOrden(), "sistema");
+
+        assertThat(creada.id()).isEqualTo("OT-0004");
+    }
+
+    @Test
+    void laPrimeraOrdenEsOT0001() {
+        when(repository.findTopByOrderByIdDesc()).thenReturn(Optional.empty());
+
+        WorkOrder creada = service.crear(nuevaOrden(), "sistema");
+
+        assertThat(creada.id()).isEqualTo("OT-0001");
+    }
+
+    @Test
+    void siElIdCalculadoYaExisteNoGuardaNiPublica() {
+        when(repository.findTopByOrderByIdDesc()).thenReturn(Optional.of(ordenConId("OT-0003")));
+        when(repository.existsById("OT-0004")).thenReturn(true);
+
+        assertThatThrownBy(() -> service.crear(nuevaOrden(), "sistema"))
+                .isInstanceOf(IdDuplicadoException.class)
+                .hasMessageContaining("OT-0004");
+
+        verify(repository, never()).save(any());
+        verifyNoInteractions(publisher, kafkaPublisher);
     }
 }
